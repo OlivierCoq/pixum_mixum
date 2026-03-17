@@ -92,7 +92,7 @@ func (m model) loadImage() tea.Cmd {
 	if err != nil {
 		log.Fatalf("error reading response body: %s\n", err)
 	}
-	fmt.Printf("Picsum response: %s\n", string(body))
+	fmt.Printf("Picsum response: %s\n", string(body)+"\n")
 
 	// Parse the response from the Picsum API to get the image URL
 	var picsumResponse struct {
@@ -148,7 +148,7 @@ func (m model) loadImage() tea.Cmd {
 	if err != nil {
 		log.Fatalf("error reading response body: %s\n", err)
 	}
-	fmt.Printf("Imagga response: %s\n", string(body))
+	fmt.Printf("Imagga response: %s\n", string(body)+"\n")
 
 	// Here we would send the image to the Imagga API for analysis.
 	// We would need to read the image data and make a POST request to the Imagga API with the image data.
@@ -201,7 +201,7 @@ func (m model) loadImage() tea.Cmd {
 
 		acceptable_tags := []string{"tree", "trees", "forest", "woods", "nature", "plant", "plants", "leaf", "leaves"}
 		acceptable_objects := []string{"tree", "trees", "forest", "woods", "nature", "plant", "plants", "leaf", "leaves"}
-		acceptable_scene := []string{"nature", "outdoor", "landscape", "park", "garden", "forest"}
+		acceptable_scene := []string{"nature", "outdoor", "landscape", "park", "garden", "forest", "woods", "foggy forest", "tree", "trees"}
 
 		for _, tag := range imaggaResponse.Result.Tags.Extended {
 			for _, acceptable_tag := range acceptable_tags {
@@ -239,7 +239,9 @@ func (m model) loadImage() tea.Cmd {
 
 		m.index++
 		m.isLoading = false
-		return nil
+		return func() tea.Msg {
+			return m
+		}
 	}
 
 	return updateModel(body, "")
@@ -277,6 +279,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "q", "ctrl+c":
 			return m, tea.Quit
 		}
+	case model:
+		// loadImage returns a model as a message; apply it to state.
+		return msg, nil
 	}
 
 	return m, nil
