@@ -10,9 +10,10 @@ import (
 	"net/url"
 	"os"
 
+	"charm.land/bubbles/v2/spinner"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/joho/godotenv"
-
-	tea "github.com/charmbracelet/bubbletea"
 )
 
 /*
@@ -41,135 +42,106 @@ type model struct {
 	errorMessage string
 	isLoading    bool
 	index        int
+	spinner      spinner.Model
+}
+
+type imageLoadedMsg struct {
+	imageURL     string
+	hasTrees     bool
+	errorMessage string
 }
 
 func initialModel() model {
+
+	s := spinner.New()
+	s.Spinner = spinner.Dot
+	s.Style = lipgloss.NewStyle().Foreground(lipgloss.Color("205"))
+
 	return model{
 		imageURL:     "",
 		hasTrees:     false,
 		errorMessage: "",
 		isLoading:    false,
 		index:        229,
+		spinner:      s,
 	}
 }
 
 // Grab image from the Picsum API, send it to the Imagga API, and update the model with the results.
 func (m model) loadImage() tea.Cmd {
-	// This function will be called when the user wants to load a new image.
-	// It will set isLoading to true, and then make the API calls to fetch the image and analyze it.
+	index := m.index
 
-	// Grabbing an image from the Picsum API
-	picsum_endpoint := "https://picsum.photos/id/" + fmt.Sprint(m.index) + "/info"
-	fmt.Printf("Fetching image from Picsum API: %s\n", picsum_endpoint)
+	return func() tea.Msg {
 
-	pu, err := url.Parse(picsum_endpoint)
-	if err != nil {
-		m.errorMessage = fmt.Sprintf("Error parsing Picsum URL: %v", err)
-		m.isLoading = false
-		return nil
-	}
+		// Picsum API call:
+		picsumEndpoint := "https://picsum.photos/id/" + fmt.Sprint(index) + "/info"
+		pu, err := url.Parse(picsumEndpoint)
+		if err != nil {
+			return imageLoadedMsg{errorMessage: fmt.Sprintf("Error parsing Picsum URL: %v", err)}
+		}
 
-	fmt.Printf("Sending GET request to Picsum API: %s\n", pu.String())
+		client := &http.Client{}
+		resp, err := client.Do(&http.Request{
+			Method: http.MethodGet,
+			URL:    pu,
+		})
+		if err != nil {
+			return imageLoadedMsg{errorMessage: fmt.Sprintf("Error requesting Picsum API: %v", err)}
+		}
+		defer resp.Body.Close()
 
-	_, err = http.NewRequest(http.MethodGet, pu.String(), nil)
-	if err != nil {
-		log.Fatalf("error creating request: %s\n", err)
-	}
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return imageLoadedMsg{errorMessage: fmt.Sprintf("Error reading Picsum response: %v", err)}
+		}
 
-	client := &http.Client{}
-	resp, err := client.Do(&http.Request{
-		Method: http.MethodGet,
-		URL:    pu,
-	})
-	if err != nil {
-		log.Fatalf("error making request: %s\n", err)
-	}
+		// typing out the response struct for Picsum API
+		var picsumResponse struct {
+			ID          string `json:"id"`
+			Author      string `json:"author"`
+			DownloadURL string `json:"download_url"`
+			URL         string `json:"url"`
+			Height      int    `json:"height"`
+			Width       int    `json:"width"`
+		}
 
-	defer resp.Body.Close()
+		if err := json.Unmarshal(body, &picsumResponse); err != nil {
+			return imageLoadedMsg{errorMessage: fmt.Sprintf("Error unmarshalling Picsum response: %v", err)}
+		}
 
-	// fmt.Printf("Received response from Picsum API with status code: %d\n", resp.StatusCode)
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		log.Fatalf("error reading response body: %s\n", err)
-	}
-	fmt.Printf("Picsum response: %s\n", string(body)+"\n")
+		imageURL := picsumResponse.DownloadURL
+		endpoint := os.Getenv("IMAGGA_ENDPOINT") + "/v3/tags"
+		u, err := url.Parse(endpoint)
+		if err != nil {
+			return imageLoadedMsg{errorMessage: fmt.Sprintf("Error parsing Imagga URL: %v", err)}
+		}
 
-	// Parse the response from the Picsum API to get the image URL
-	var picsumResponse struct {
-		ID          string `json:"id"`
-		Author      string `json:"author"`
-		DownloadURL string `json:"download_url"`
-		URL         string `json:"url"`
-		Height      int    `json:"height"`
-		Width       int    `json:"width"`
-	}
-	err = json.Unmarshal(body, &picsumResponse)
-	if err != nil {
-		log.Fatalf("error unmarshalling response body: %s\n", err)
-	}
-	img := picsumResponse.DownloadURL
+		// Imagga API call:
+		q := u.Query()
+		q.Set("image_url", imageURL)
+		q.Set("model", "light")
+		q.Set("include_caption", "true")
+		u.RawQuery = q.Encode()
 
-	m.imageURL = img
-	m.isLoading = true
+		req, err := http.NewRequest(http.MethodGet, u.String(), nil)
+		if err != nil {
+			return imageLoadedMsg{errorMessage: fmt.Sprintf("Error creating Imagga request: %v", err)}
+		}
 
-	endpoint := os.Getenv("IMAGGA_ENDPOINT") + "/v3/tags"
-	// fmt.Print("ENV IMAGGA_ENDPOINT: ", os.Getenv("IMAGGA_ENDPOINT"), "\n")
+		req.SetBasicAuth(os.Getenv("IMAGGA_API_KEY"), os.Getenv("IMAGGA_API_SECRET"))
 
-	u, err := url.Parse(endpoint)
-	if err != nil {
-		m.errorMessage = fmt.Sprintf("Error parsing Imagga URL: %v", err)
-		m.isLoading = false
-		return nil
-	}
+		resp, err = client.Do(req)
+		if err != nil {
+			return imageLoadedMsg{errorMessage: fmt.Sprintf("Error requesting Imagga API: %v", err)}
+		}
+		defer resp.Body.Close()
 
-	q := u.Query()
-	q.Set("image_url", m.imageURL)
-	q.Set("model", "light")
-	q.Set("include_caption", "true")
-	u.RawQuery = q.Encode()
+		body, err = io.ReadAll(resp.Body)
+		if err != nil {
+			return imageLoadedMsg{errorMessage: fmt.Sprintf("Error reading Imagga response: %v", err)}
+		}
 
-	// fmt.Printf("Sending GET request to Imagga API: %s\n", u.String())
-
-	req, err := http.NewRequest(http.MethodGet, u.String(), nil)
-	if err != nil {
-		log.Fatalf("error creating request: %s\n", err)
-	}
-
-	req.SetBasicAuth(os.Getenv("IMAGGA_API_KEY"), os.Getenv("IMAGGA_API_SECRET"))
-
-	resp, err = client.Do(req)
-	if err != nil {
-		log.Fatalf("error making request: %s\n", err)
-	}
-	defer resp.Body.Close()
-
-	// fmt.Printf("Received response from Imagga API with status code: %d\n", resp.StatusCode)
-	body, err = io.ReadAll(resp.Body)
-	if err != nil {
-		log.Fatalf("error reading response body: %s\n", err)
-	}
-	fmt.Printf("Imagga response: %s\n", string(body)+"\n")
-
-	// Here we would send the image to the Imagga API for analysis.
-	// We would need to read the image data and make a POST request to the Imagga API with the image data.
-	// The Imagga API would then return a response indicating whether the image contains trees or not.
-	// We would parse the response from the Imagga API and update the hasTrees field in the model accordingly.
-	// If there is an error during this process, we would update the errorMessage field in the model.
-
-	// We will use a tea.Cmd to handle the asynchronous operations of fetching the image and analyzing it.
-	// The tea.Cmd will return a message that we can handle in the Update function to update the model with the results.
-
-	// update the model with the results from the Imagga API
-	// For example, if the Imagga API returns a response that indicates the image contains trees, we would set hasTrees to true.
-	// If the Imagga API returns a response that indicates the image does not contain trees, we would set hasTrees to false.
-	// If there is an error during this process, we would set errorMessage to the error message returned by the Imagga API.
-
-	updateModel := func(respBody []byte, errorMessage string) tea.Cmd {
-
-		m.errorMessage = errorMessage
-
-		// decode body to check if it has trees
-
+		// typing out the response struct for Imagga API
 		var imaggaResponse struct {
 			Result struct {
 				Caption  string `json:"caption"`
@@ -192,59 +164,60 @@ func (m model) loadImage() tea.Cmd {
 			} `json:"status"`
 		}
 
-		err := json.Unmarshal(respBody, &imaggaResponse)
-		if err != nil {
-			log.Fatalf("error unmarshalling response body: %s\n", err)
+		if err := json.Unmarshal(body, &imaggaResponse); err != nil {
+			return imageLoadedMsg{errorMessage: fmt.Sprintf("Error unmarshalling Imagga response: %v", err)}
 		}
 
-		fmt.Printf("Parsed Imagga response: %+v\n", imaggaResponse)
-
-		acceptable_tags := []string{"tree", "trees", "forest", "woods", "nature", "plant", "plants", "leaf", "leaves"}
-		acceptable_objects := []string{"tree", "trees", "forest", "woods", "nature", "plant", "plants", "leaf", "leaves"}
-		acceptable_scene := []string{"nature", "outdoor", "landscape", "park", "garden", "forest", "woods", "foggy forest", "tree", "trees"}
+		hasTrees := false
+		acceptableTags := []string{"tree", "trees", "forest", "woods", "nature", "plant", "plants", "leaf", "leaves"}
+		acceptableObjects := []string{"tree", "trees", "forest", "woods", "nature", "plant", "plants", "leaf", "leaves"}
+		acceptableScene := []string{"nature", "outdoor", "landscape", "park", "garden", "forest", "woods", "foggy forest", "tree", "trees"}
 
 		for _, tag := range imaggaResponse.Result.Tags.Extended {
-			for _, acceptable_tag := range acceptable_tags {
-				if tag == acceptable_tag {
-					m.hasTrees = true
+			for _, acceptableTag := range acceptableTags {
+				if tag == acceptableTag {
+					hasTrees = true
 					break
 				}
 			}
-			if m.hasTrees {
-				break
-			}
-		}
-		for _, object := range imaggaResponse.Result.Tags.Objects {
-			for _, acceptable_object := range acceptable_objects {
-				if object == acceptable_object {
-					m.hasTrees = true
-					break
-				}
-			}
-			if m.hasTrees {
-				break
-			}
-		}
-		for _, scene := range imaggaResponse.Result.Tags.Scene {
-			for _, acceptable_scene := range acceptable_scene {
-				if scene == acceptable_scene {
-					m.hasTrees = true
-					break
-				}
-			}
-			if m.hasTrees {
+			if hasTrees {
 				break
 			}
 		}
 
-		m.index++
-		m.isLoading = false
-		return func() tea.Msg {
-			return m
+		if !hasTrees {
+			for _, object := range imaggaResponse.Result.Tags.Objects {
+				for _, acceptableObject := range acceptableObjects {
+					if object == acceptableObject {
+						hasTrees = true
+						break
+					}
+				}
+				if hasTrees {
+					break
+				}
+			}
+		}
+
+		if !hasTrees {
+			for _, scene := range imaggaResponse.Result.Tags.Scene {
+				for _, acceptableSceneValue := range acceptableScene {
+					if scene == acceptableSceneValue {
+						hasTrees = true
+						break
+					}
+				}
+				if hasTrees {
+					break
+				}
+			}
+		}
+
+		return imageLoadedMsg{
+			imageURL: imageURL,
+			hasTrees: hasTrees,
 		}
 	}
-
-	return updateModel(body, "")
 }
 
 // Functions required by Bubble Tea's `tea.Model` interface are Init, Update, and View.
@@ -269,48 +242,70 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// This is where we would also handle any messages that come back from our API calls, such as the result of the image recognition or any error messages.
 
 	switch msg := msg.(type) {
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		switch msg.String() {
 		case "l":
-
-			fmt.Printf("Loading image with index: %d\n", m.index)
+			if m.isLoading {
+				return m, nil
+			}
+			m.isLoading = true
+			m.errorMessage = ""
 			// fmt.Printf("Loading image with index: %d\n", m.index)
-			return m, m.loadImage()
+			return m, tea.Batch(m.spinner.Tick, m.loadImage())
 		case "q", "ctrl+c":
 			return m, tea.Quit
 		}
-	case model:
-		// loadImage returns a model as a message; apply it to state.
-		return msg, nil
+	case spinner.TickMsg:
+		if !m.isLoading {
+			return m, nil
+		}
+		var cmd tea.Cmd
+		m.spinner, cmd = m.spinner.Update(msg)
+		return m, cmd
+	case imageLoadedMsg:
+		m.isLoading = false
+		m.errorMessage = msg.errorMessage
+		if msg.errorMessage == "" {
+			m.imageURL = msg.imageURL
+			m.hasTrees = msg.hasTrees
+			m.index++
+		}
+		return m, nil
 	}
 
 	return m, nil
 }
 
 // View
-func (m model) View() string {
+func (m model) View() tea.View {
 	// This function will return a string that represents the current state of the application.
 	// It will be called every time the state changes, and it should return a string that can be printed to the terminal.
 
+	v := "\n\n 🌳🌳🌳 Inshallah, we will find the trees!! 🌳🌳🌳\n\nPress 'l' to load an image, and 'q' to quit.\n\n"
+	v += fmt.Sprintf("Current image index: %d\n", m.index)
+
 	if m.isLoading {
 		// fmt.Println("Loading image and analyzing...\n")
-		return "Loading image and analyzing...\n"
+		v += m.spinner.View() + " Loading image " + fmt.Sprintf("%d", m.index) + " and analyzing...\n"
+		return tea.NewView(v)
 	}
 
 	if m.errorMessage != "" {
-		return fmt.Sprintf("Error: %s\n", m.errorMessage)
+		v += fmt.Sprintf("Error: %s\n", m.errorMessage)
 	}
 
 	if m.imageURL == "" {
-		return "No image loaded. Press 'l' to load an image. \n"
+		return tea.NewView(v + "No image loaded. Press 'l' to load an image. \n")
 	}
 
-	result := "does not have trees."
 	if m.hasTrees {
-		result = "has trees! \n"
+		v += fmt.Sprintf("Image %d has trees! \n", m.index)
+	} else {
+		v += fmt.Sprintf("Image %d does not have trees! \n", m.index)
 	}
 
-	return fmt.Sprintf("Image URL: %s\nThis image %s \n", m.imageURL, result)
+	// return fmt.Sprintf("Image URL: %s\nThis image %s \n", m.imageURL, result)
+	return tea.NewView(v)
 }
 
 func main() {
