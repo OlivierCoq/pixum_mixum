@@ -233,6 +233,7 @@ func (m model) Init() tea.Cmd {
 	return nil
 }
 
+// Update
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// This function will handle all the messages that are sent to the application.
 	// It will update the state of the model based on the message received, and then return the updated model and any commands that need to be run.
@@ -251,6 +252,23 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.isLoading = true
 			m.errorMessage = ""
 			// fmt.Printf("Loading image with index: %d\n", m.index)
+			return m, tea.Batch(m.spinner.Tick, m.loadImage())
+		case "right":
+			if m.isLoading {
+				return m, nil
+			}
+			m.isLoading = true
+			m.errorMessage = ""
+			return m, tea.Batch(m.spinner.Tick, m.loadImage())
+		case "left":
+			if m.isLoading {
+				return m, nil
+			}
+			if m.index > 0 {
+				m.index--
+			}
+			m.isLoading = true
+			m.errorMessage = ""
 			return m, tea.Batch(m.spinner.Tick, m.loadImage())
 		case "q", "ctrl+c":
 			return m, tea.Quit
@@ -281,8 +299,8 @@ func (m model) View() tea.View {
 	// This function will return a string that represents the current state of the application.
 	// It will be called every time the state changes, and it should return a string that can be printed to the terminal.
 
-	v := "\n\n 🌳🌳🌳 Inshallah, we will find the trees!! 🌳🌳🌳\n\nPress 'l' to load an image, and 'q' to quit.\n\n"
-	v += fmt.Sprintf("Current image index: %d\n", m.index)
+	v := "\n\n 🌳🌳🌳 Inshallah, we will find the trees!! 🌳🌳🌳\n\nPress 'l' to load an image, 'right' to go to the next image, 'left' to go to the previous image, and 'q' to quit.\n\n"
+	// v += fmt.Sprintf("Current image index: %d\n", m.index)
 
 	if m.isLoading {
 		// fmt.Println("Loading image and analyzing...\n")
@@ -299,9 +317,9 @@ func (m model) View() tea.View {
 	}
 
 	if m.hasTrees {
-		v += fmt.Sprintf("Image %d has trees! \n", m.index)
+		v += fmt.Sprintf("Image %d has trees! 🌲 \n", m.index-1)
 	} else {
-		v += fmt.Sprintf("Image %d does not have trees! \n", m.index)
+		v += fmt.Sprintf("Image %d does not have trees. 🥀 \n", m.index-1)
 	}
 
 	// return fmt.Sprintf("Image URL: %s\nThis image %s \n", m.imageURL, result)
